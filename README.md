@@ -4,7 +4,7 @@ Windows에서 Google Antigravity IDE와 데스크톱 앱용 커뮤니티 한국�
 
 ## Windows 64비트용 다운로드
 
-**[한글 패치 관리자 EXE 다운로드](https://github.com/YSJ-Tools/antigravity-korean-manager/releases/download/v0.2.0-beta.1/Antigravity-Korean-Manager.exe)** · [베타 배포 정보](https://github.com/YSJ-Tools/antigravity-korean-manager/releases/tag/v0.2.0-beta.1)
+**[한글 패치 관리자 EXE 다운로드](https://github.com/YSJ-Tools/antigravity-korean-manager/releases/download/v0.2.0-beta.2/Antigravity-Korean-Manager.exe)** · [베타 배포 정보](https://github.com/YSJ-Tools/antigravity-korean-manager/releases/tag/v0.2.0-beta.2)
 
 Windows 10·11 x64용 단일 실행 파일입니다. Python 설치와 압축 해제 없이 실행할 수 있습니다. 설치할 때 인터넷 연결이 필요합니다.
 
@@ -20,6 +20,14 @@ Windows 10·11 x64용 단일 실행 파일입니다. Python 설치와 압축 해
 ```powershell
 Get-FileHash .\Antigravity-Korean-Manager.exe -Algorithm SHA256
 ```
+
+## 기존 데스크톱 사용자
+
+베타 2를 실행한 뒤 데스크톱 앱 줄에서 **한글팩 설치 · 갱신**을 한 번 누르세요. **상태 확인**에서 ‘업데이트 파일 교체 대기 기능 적용됨’을 확인합니다.
+
+언어팩 1.4.6에서 앱 업데이트가 늦어지면 이전 파일을 보고 복구가 종료되는 문제를 수정했습니다. 관리자에서 검증된 원본 복구 스크립트와 일치하는 경우에만 새 스크립트를 설치합니다. 언어팩 자체가 업데이트되면 해당 기능이 교체될 수 있으므로 상태 확인 결과를 참고하세요.
+
+앱 업데이트를 시작한 뒤에는 재시작을 기다려 주세요. 앱이 먼저 열렸거나 트레이에 떠 있으면 완전히 종료해야 복구가 진행됩니다. 파일 교체가 취소되거나 15분 동안 복구 검증에 실패하면 자동 재실행을 중단합니다. 이때는 수동으로 앱을 열 수 있습니다.
 
 ## 업데이트 유지 방식
 
@@ -41,7 +49,7 @@ Get-FileHash .\Antigravity-Korean-Manager.exe -Algorithm SHA256
 python -m unittest -v
 python manager.py
 python -m pip install pyinstaller==6.22.3
-python -m PyInstaller --onefile --windowed --noupx --name Antigravity-Korean-Manager manager.py
+python -m PyInstaller --onefile --windowed --noupx --add-data "update_bridge.ps1:." --name Antigravity-Korean-Manager manager.py
 ```
 
 실행 파일은 `dist` 폴더에 생성됩니다.

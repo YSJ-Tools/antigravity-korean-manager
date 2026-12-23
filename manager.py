@@ -15,7 +15,7 @@ import urllib.request
 import zipfile
 from pathlib import Path
 
-VERSION = '0.2.0-beta.1'
+VERSION = '0.2.0-beta.2'
 
 IDE_REPO = 'AntigravityLanguagePack/AntigravityIDELanguagePack'
 DESKTOP_REPO = 'AntigravityLanguagePack/AntigravityLanguagePack'
@@ -86,6 +86,34 @@ def sha256(path):
         for data in iter(lambda: source.read(1024 * 1024), b''):
             digest.update(data)
     return digest.hexdigest()
+
+
+ORIGINAL_BRIDGE = '40e91e2fa0ce03972930a4102f476c143dea9b71a48b8513176e3c9d0674ffe1'
+UPDATE_BRIDGE = Path(__file__).with_name('update_bridge.ps1')
+
+
+def has_update_fix(pack_dir):
+    bridge = pack_dir / 'scripts' / 'repatch-after-update.ps1'
+    return bridge.is_file() and sha256(bridge) == sha256(UPDATE_BRIDGE)
+
+
+def install_update_fix(pack_dir):
+    """Install only over the exact supported upstream script."""
+    bridge = pack_dir / 'scripts' / 'repatch-after-update.ps1'
+    if has_update_fix(pack_dir):
+        return True
+    if not bridge.is_file() or sha256(bridge) != ORIGINAL_BRIDGE:
+        return False
+    with tempfile.NamedTemporaryFile(dir=bridge.parent, delete=False) as output:
+        staged = Path(output.name)
+    try:
+        shutil.copyfile(UPDATE_BRIDGE, staged)
+        if sha256(staged) != sha256(UPDATE_BRIDGE) or sha256(bridge) != ORIGINAL_BRIDGE:
+            return False
+        os.replace(staged, bridge)
+    finally:
+        staged.unlink(missing_ok=True)
+    return has_update_fix(pack_dir)
 
 
 def verify_asset(path, asset):
@@ -379,6 +407,8 @@ def launch_gui():
             installers = list((folder / 'install').rglob('scripts/install.ps1'))
             if len(installers) != 1:
                 raise ValueError('설치 프로그램을 하나로 특정할 수 없습니다.')
+            if not install_update_fix(installers[0].parent.parent):
+                report('새 언어팩의 복구 방식이 다릅니다. 원본 자동 복구 기능을 사용합니다.')
             report(f'검증 완료: {version}. 데스크톱 앱이 종료된 상태에서 한국어 설치를 진행합니다.')
             result = run_hidden(['powershell.exe', '-NoProfile', '-ExecutionPolicy', 'Bypass',
                                      '-File', str(installers[0]), '-AppDir', str(d), '-Locale', 'ko',
@@ -389,10 +419,18 @@ def launch_gui():
         if not pack or locale != 'ko':
             raise RuntimeError('데스크톱 앱에서 한국어 패치 적용을 확인하지 못했습니다.')
         report(f'데스크톱 한글팩 {pack} 설치 완료. 앱을 다시 실행하세요.')
+        report_update_fix(report)
         if desktop_task():
             report('자동 복구 작업이 등록되어 있습니다.')
         else:
             report('자동 복구 작업을 확인할 수 없습니다. 앱 업데이트 후 상태 확인을 눌러 주세요.')
+
+    def report_update_fix(report):
+        folder = Path(os.environ['LOCALAPPDATA']) / 'agy-i18n'
+        if has_update_fix(folder):
+            report('업데이트 파일 교체 대기 기능 적용됨 · 앱을 닫은 상태로 최대 15분간 확인합니다.')
+        else:
+            report('업데이트 파일 교체 대기 기능 미적용 · 1.4.6 언어팩은 설치 · 갱신을 눌러 적용하세요.')
 
     def inspect(i, d, report):
         data = snapshot(i, d)
@@ -401,6 +439,7 @@ def launch_gui():
         if data['desktop_version']:
             report(f"데스크톱 {data['desktop_version']}  ·  한글팩 {data['desktop_pack'] or '미설치'}")
             if data['desktop_pack']:
+                report_update_fix(report)
                 report(f"기본 언어 {data['desktop_locale']}  ·  자동 복구 작업 {'등록됨' if data['desktop_recovery_task'] else '미확인'}")
 
     def save_snapshot(i, d, report):

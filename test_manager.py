@@ -9,6 +9,19 @@ import manager
 
 
 class ManagerTests(unittest.TestCase):
+    def test_bridge_replacement_and_unknown_version(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            bridge = root / 'scripts' / 'repatch-after-update.ps1'
+            bridge.parent.mkdir()
+            bridge.write_bytes(b'other version')
+            self.assertFalse(manager.install_update_fix(root))
+            self.assertEqual(bridge.read_bytes(), b'other version')
+            with patch('manager.ORIGINAL_BRIDGE', manager.sha256(bridge)):
+                self.assertTrue(manager.install_update_fix(root))
+            self.assertEqual(bridge.read_bytes(), manager.UPDATE_BRIDGE.read_bytes())
+            self.assertTrue(manager.install_update_fix(root))
+
     def test_custom_install_location(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / 'custom drive' / 'Antigravity IDE'
