@@ -7,16 +7,20 @@ import re
 import shutil
 import struct
 import subprocess
+import sys
 import tempfile
 import threading
+import urllib.error
 import urllib.request
 import zipfile
 from pathlib import Path
 
+VERSION = '0.2.0-beta.1'
+
 IDE_REPO = 'AntigravityLanguagePack/AntigravityIDELanguagePack'
 DESKTOP_REPO = 'AntigravityLanguagePack/AntigravityLanguagePack'
 EXTENSION = 'AntigravityLanguagePack.antigravity-ide-language-pack-ko'
-HEADERS = {'User-Agent': 'antigravity-korean-manager/0.1', 'Accept': 'application/vnd.github+json'}
+HEADERS = {'User-Agent': f'antigravity-korean-manager/{VERSION}', 'Accept': 'application/vnd.github+json'}
 
 
 def valid_install(root, kind):
@@ -113,6 +117,18 @@ def unpack_zip(path, destination):
         archive.extractall(destination)
 
 
+def run_hidden(arguments, *, env=None, timeout=180):
+    # A windowed PyInstaller build has no console or usable standard streams.
+    system = Path(os.environ['SystemRoot']) / 'System32'
+    if arguments[0] == 'powershell.exe':
+        program = system / 'WindowsPowerShell' / 'v1.0' / 'powershell.exe'
+    else:
+        program = system / arguments[0]
+    return subprocess.run([str(program), *arguments[1:]], env=env, stdin=subprocess.DEVNULL, capture_output=True,
+                          creationflags=subprocess.CREATE_NO_WINDOW, text=True,
+                          errors='replace', timeout=timeout)
+
+
 def ide_command(root, *arguments):
     launcher = root / 'bin' / 'antigravity-ide.cmd'
     if not launcher.is_file():
@@ -120,9 +136,10 @@ def ide_command(root, *arguments):
     env = os.environ.copy()
     env['AGY_MANAGER_IDE'] = str(launcher)
     env['AGY_MANAGER_ARGS'] = json.dumps(arguments)
-    command = '& $env:AGY_MANAGER_IDE @(ConvertFrom-Json $env:AGY_MANAGER_ARGS); exit $LASTEXITCODE'
-    result = subprocess.run(['powershell.exe', '-NoProfile', '-Command', command], env=env,
-                            capture_output=True, text=True, errors='replace', timeout=180)
+    command = ('$params = @(ConvertFrom-Json $env:AGY_MANAGER_ARGS)\n'
+               '& $env:AGY_MANAGER_IDE @params\n'
+               'exit $LASTEXITCODE')
+    result = run_hidden(['powershell.exe', '-NoProfile', '-NonInteractive', '-Command', command], env=env)
     if result.returncode:
         raise RuntimeError(result.stderr.strip() or result.stdout.strip() or 'IDE 명령 실행 실패')
     return result.stdout.strip()
@@ -166,8 +183,7 @@ def set_ide_locale(path, locale):
 
 
 def desktop_task():
-    result = subprocess.run(['schtasks.exe', '/Query', '/TN', r'\agy-i18n\AutoHeal'],
-                            capture_output=True, text=True, errors='replace', timeout=20)
+    result = run_hidden(['schtasks.exe', '/Query', '/TN', r'\agy-i18n\AutoHeal'], timeout=20)
     return result.returncode == 0
 
 
@@ -191,16 +207,25 @@ def desktop_info(asar):
         return version, marker.get('payloadVersion'), install.get('defaultLocale')
 
 
+def installed_ide_pack(root):
+    extensions = ide_command(root, '--list-extensions', '--show-versions').splitlines()
+    return next((line for line in extensions if line.lower().startswith(EXTENSION.lower() + '@')), None)
+
+
 def snapshot(ide_root, desktop_root):
-    asar = desktop_root / 'resources' / 'app.asar'
-    extensions = ide_command(ide_root, '--list-extensions', '--show-versions')
-    installed = next((line for line in extensions.splitlines()
-                      if line.lower().startswith(EXTENSION.lower() + '@')), None)
-    version, pack_version, locale = desktop_info(asar)
-    return {'ide_version': ide_command(ide_root, '--version').splitlines()[0],
-            'ide_pack': installed, 'desktop_version': version,
-            'desktop_pack': pack_version, 'desktop_locale': locale,
-            'desktop_asar_sha256': sha256(asar), 'desktop_recovery_task': desktop_task()}
+    data = dict.fromkeys(['ide_version', 'ide_pack', 'desktop_version', 'desktop_pack',
+                          'desktop_locale', 'desktop_asar_sha256', 'desktop_recovery_task'])
+    if valid_install(ide_root, 'ide'):
+        data['ide_pack'] = installed_ide_pack(ide_root)
+        data['ide_version'] = ide_command(ide_root, '--version').splitlines()[0]
+    if valid_install(desktop_root, 'desktop'):
+        asar = desktop_root / 'resources' / 'app.asar'
+        data['desktop_version'], data['desktop_pack'], data['desktop_locale'] = desktop_info(asar)
+        data['desktop_asar_sha256'] = sha256(asar)
+        data['desktop_recovery_task'] = desktop_task()
+    if not (data['ide_version'] or data['desktop_version']):
+        raise FileNotFoundError('설치된 프로그램을 찾지 못했습니다. 찾기 버튼으로 설치 폴더를 선택하세요.')
+    return data
 
 
 def compare_snapshots(before, after):
@@ -218,37 +243,97 @@ def launch_gui():
     import tkinter as tk
     from tkinter import filedialog, messagebox, ttk
 
+    if sys.platform == 'win32':
+        import ctypes
+        ctypes.windll.user32.SetProcessDPIAware()
     window = tk.Tk()
     window.title('안티그래비티 한글 패치 관리자')
-    window.geometry('760x570')
-    window.minsize(640, 480)
+    window.option_add('*Font', '{맑은 고딕} 10')
+    style = ttk.Style()
+    style.configure('.', font=('맑은 고딕', 10))
+    style.configure('TButton', padding=(7, 4))
     frame = ttk.Frame(window, padding=18)
     frame.pack(fill='both', expand=True)
     ttk.Label(frame, text='안티그래비티 한글 패치 관리자', font=('맑은 고딕', 19, 'bold')).pack(anchor='w')
-    ttk.Label(frame, text='IDE 및 데스크톱 앱의 한글 언어팩 설치와 업데이트 후 복구 확인').pack(anchor='w', pady=(3, 18))
+    ttk.Label(frame, text='사용할 앱을 완전히 종료한 뒤 아래에서 해당 앱의 한글팩 설치 버튼을 누르세요.').pack(anchor='w', pady=(3, 18))
     ide = tk.StringVar(value=str(detect_install('ide')))
     desktop = tk.StringVar(value=str(detect_install('desktop')))
-    for label, variable in [('IDE 설치 폴더', ide), ('데스크톱 앱 설치 폴더', desktop)]:
-        ttk.Label(frame, text=label).pack(anchor='w')
+    buttons = []
+    targets = []
+    for label, variable, kind in [('IDE 설치 폴더', ide, 'ide'), ('데스크톱 앱 설치 폴더', desktop, 'desktop')]:
         row = ttk.Frame(frame)
-        row.pack(fill='x', pady=(3, 10))
-        ttk.Entry(row, textvariable=variable).pack(side='left', fill='x', expand=True)
+        row.pack(fill='x', pady=(0, 4))
+        ttk.Label(row, text=label, font=('맑은 고딕', 11, 'bold')).pack(side='left')
+        indicator = ttk.Label(row)
+        indicator.pack(side='left', padx=12)
+        row = ttk.Frame(frame)
+        row.pack(fill='x', pady=(0, 14))
+        entry = ttk.Entry(row, textvariable=variable, width=50)
+        entry.pack(side='left', fill='x', expand=True, ipady=3)
+        buttons.append(entry)
+
         def browse(value=variable):
-            selected = filedialog.askdirectory(initialdir=value.get())
+            initial = value.get()
+            selected = filedialog.askdirectory(initialdir=initial if Path(initial).is_dir() else None)
             if selected:
                 value.set(selected)
-        ttk.Button(row, text='찾기', command=browse).pack(side='left', padx=(6, 0))
+
+        browse_button = ttk.Button(row, text='찾기', width=5, command=browse)
+        browse_button.pack(side='left', padx=(6, 0))
+        buttons.append(browse_button)
+        install = ttk.Button(row, text='한글팩 설치 · 갱신')
+        install.pack(side='left', padx=(6, 0))
+        buttons.append(install)
+        targets.append((variable, kind, indicator, install))
+
+    def refresh(*_):
+        for variable, kind, indicator, install in targets:
+            root = Path(variable.get())
+            found = root.is_absolute() and valid_install(root, kind)
+            indicator.configure(text='설치 경로 확인됨' if found else '설치 폴더를 선택하세요',
+                                foreground='#08684b' if found else '#95540c')
+            install.configure(state='normal' if found and not busy else 'disabled')
+
+    busy = False
+    for variable in (desktop, ide):
+        variable.trace_add('write', refresh)
+    refresh()
     panel = ttk.Frame(frame)
-    panel.pack(fill='x', pady=8)
-    status = tk.Text(frame, height=12, wrap='word', font=('맑은 고딕', 10))
+    panel.pack(fill='x', pady=(0, 8))
+    progress = ttk.Progressbar(frame, mode='indeterminate')
+    progress.pack(fill='x', pady=(2, 10))
+    status = tk.Text(frame, height=9, width=78, wrap='word', font=('맑은 고딕', 10),
+                     state='disabled', padx=10, pady=8, relief='flat')
     status.pack(fill='both', expand=True)
-    buttons = []
 
     def log(message):
+        status.configure(state='normal')
         status.insert('end', message + '\n')
         status.see('end')
+        status.configure(state='disabled')
+
+    def finish():
+        nonlocal busy
+        busy = False
+        progress.stop()
+        for button in buttons:
+            button.configure(state='normal')
+        refresh()
+
+    def close():
+        if busy:
+            messagebox.showinfo('작업 진행 중', '현재 작업이 끝난 뒤 창을 닫아 주세요.')
+        else:
+            window.destroy()
+
+    window.protocol('WM_DELETE_WINDOW', close)
 
     def run(action):
+        nonlocal busy
+        if busy:
+            return
+        busy = True
+        progress.start()
         roots = Path(ide.get()), Path(desktop.get())
         for button in buttons:
             button.configure(state='disabled')
@@ -257,10 +342,14 @@ def launch_gui():
                 window.after(0, log, message)
             try:
                 action(*roots, report)
+            except urllib.error.URLError as error:
+                report(f'언어팩을 받지 못했습니다. 인터넷 연결과 GitHub 접속을 확인하세요. ({error.reason})')
+            except subprocess.TimeoutExpired:
+                report('작업 시간이 초과됐습니다. 상태 확인 후 다시 시도하세요.')
             except Exception as error:
                 report(f'실패: {error}')
             finally:
-                window.after(0, lambda: [b.configure(state='normal') for b in buttons])
+                window.after(0, finish)
         threading.Thread(target=work, daemon=True).start()
 
     def install_ide(i, d, report):
@@ -270,9 +359,11 @@ def launch_gui():
         with tempfile.TemporaryDirectory(prefix='agy-ko-ide-') as tmp:
             package, version = get_release(IDE_REPO, Path(tmp))
             report(f'검증 완료: {version}')
-            report(ide_command(i, '--install-extension', str(package), '--force'))
-        set_ide_locale(Path.home() / '.antigravity-ide' / 'argv.json', 'ko')
+            ide_command(i, '--install-extension', str(package), '--force')
         extensions = ide_command(i, '--list-extensions')
+        if EXTENSION.lower() not in extensions.lower().splitlines():
+            raise RuntimeError('IDE에서 한국어 확장 설치를 확인하지 못했습니다. 확장 목록을 확인하세요.')
+        set_ide_locale(Path.home() / '.antigravity-ide' / 'argv.json', 'ko')
         if 'ms-ceintl.vscode-language-pack-ko' in extensions.lower():
             report('Microsoft 한국어 언어팩도 설치되어 있습니다. 확장 보기에서 기존 Microsoft 한국어 팩을 제거해 주세요.')
         report('한국어 표시 설정 완료. IDE를 다시 시작하고 에이전트 패널 번역 작업이 완료되면 한 번 더 다시 시작하세요.')
@@ -289,22 +380,31 @@ def launch_gui():
             if len(installers) != 1:
                 raise ValueError('설치 프로그램을 하나로 특정할 수 없습니다.')
             report(f'검증 완료: {version}. 데스크톱 앱이 종료된 상태에서 한국어 설치를 진행합니다.')
-            result = subprocess.run(['powershell.exe', '-NoProfile', '-ExecutionPolicy', 'Bypass',
+            result = run_hidden(['powershell.exe', '-NoProfile', '-ExecutionPolicy', 'Bypass',
                                      '-File', str(installers[0]), '-AppDir', str(d), '-Locale', 'ko',
                                      '-NonInteractive', '-KeepDownloads'], timeout=180)
             if result.returncode:
                 raise RuntimeError(f'설치 실패 또는 앱 실행 중 (종료 코드 {result.returncode}). 앱을 종료하고 다시 시도하세요.')
-        report('설치 완료. 상태 확인을 누르고 앱을 실행하세요.')
+        _, pack, locale = desktop_info(d / 'resources' / 'app.asar')
+        if not pack or locale != 'ko':
+            raise RuntimeError('데스크톱 앱에서 한국어 패치 적용을 확인하지 못했습니다.')
+        report(f'데스크톱 한글팩 {pack} 설치 완료. 앱을 다시 실행하세요.')
+        if desktop_task():
+            report('자동 복구 작업이 등록되어 있습니다.')
+        else:
+            report('자동 복구 작업을 확인할 수 없습니다. 앱 업데이트 후 상태 확인을 눌러 주세요.')
 
     def inspect(i, d, report):
         data = snapshot(i, d)
-        labels = ['IDE 버전', 'IDE 언어팩', '데스크톱 버전', '데스크톱 언어팩 버전', '설정된 기본 언어', '데스크톱 파일 SHA-256', '자동 복구 작업']
-        for label, value in zip(labels, data.values()):
-            report(f'{label}: {value if value is not None else "미확인"}')
+        if data['ide_version']:
+            report(f"IDE {data['ide_version']}  ·  한글팩 {data['ide_pack'].split('@')[-1] if data['ide_pack'] else '미설치'}")
+        if data['desktop_version']:
+            report(f"데스크톱 {data['desktop_version']}  ·  한글팩 {data['desktop_pack'] or '미설치'}")
+            if data['desktop_pack']:
+                report(f"기본 언어 {data['desktop_locale']}  ·  자동 복구 작업 {'등록됨' if data['desktop_recovery_task'] else '미확인'}")
 
     def save_snapshot(i, d, report):
         data = snapshot(i, d)
-        report(json.dumps(data, ensure_ascii=False, indent=2))
         window.after(0, lambda: save_report(data))
 
     def save_report(data):
@@ -326,7 +426,7 @@ def launch_gui():
         run(compare)
 
     def remove_ide(i, d, report):
-        report(ide_command(i, '--uninstall-extension', EXTENSION))
+        ide_command(i, '--uninstall-extension', EXTENSION)
         set_ide_locale(Path.home() / '.antigravity-ide' / 'argv.json', 'en')
         report('IDE 한국어 팩을 제거하고 영어 표시 설정을 적용했습니다. IDE를 다시 시작하세요.')
 
@@ -336,7 +436,7 @@ def launch_gui():
         script = Path(os.environ['LOCALAPPDATA']) / 'agy-i18n' / 'scripts' / 'uninstall.ps1'
         if not script.is_file():
             raise FileNotFoundError('설치된 데스크톱 언어팩 제거 프로그램을 찾을 수 없습니다.')
-        result = subprocess.run(['powershell.exe', '-NoProfile', '-ExecutionPolicy', 'Bypass',
+        result = run_hidden(['powershell.exe', '-NoProfile', '-ExecutionPolicy', 'Bypass',
                                  '-File', str(script), '-AppDir', str(d), '-NonInteractive'], timeout=180)
         if result.returncode:
             raise RuntimeError(f'원본 복원 실패 (종료 코드 {result.returncode}). 앱을 완전히 종료하고 다시 시도하세요.')
@@ -346,22 +446,28 @@ def launch_gui():
         if messagebox.askyesno('한글팩 제거', '선택한 프로그램의 한글팩을 제거하고 영어 UI로 복원할까요?'):
             run(action)
 
-    for title, action in [('IDE 패치 설치·갱신', install_ide), ('데스크톱 패치 설치·갱신', install_desktop),
-                          ('상태 확인', inspect), ('검증 보고서 저장', save_snapshot)]:
+    for _, kind, _, button in targets:
+        installer = install_ide if kind == 'ide' else install_desktop
+        button.configure(command=lambda action=installer: run(action))
+    for title, action in [('상태 확인', inspect), ('검증 보고서 저장', save_snapshot)]:
         button = ttk.Button(panel, text=title, command=lambda a=action: run(a))
         button.pack(side='left', padx=(0, 5))
         buttons.append(button)
     button = ttk.Button(panel, text='이전 보고서 비교', command=compare_report)
-    button.pack(side='left', padx=(0, 5))
+    button.pack(side='left')
     buttons.append(button)
-    remove_panel = ttk.Frame(frame)
-    remove_panel.pack(before=status, fill='x', pady=(0, 8))
-    for title, action in [('IDE 한글팩 제거', remove_ide), ('데스크톱 한글팩 제거', remove_desktop)]:
-        button = ttk.Button(remove_panel, text=title, command=lambda a=action: confirm_remove(a))
-        button.pack(side='left', padx=(0, 5))
+    bottom = ttk.Frame(frame)
+    bottom.pack(fill='x', pady=(12, 0))
+    ttk.Label(bottom, text=f'YSJ-Tools  ·  {VERSION}', foreground='#546476').pack(side='left')
+    for title, action in [('데스크톱 한글팩 제거', remove_desktop), ('IDE 한글팩 제거', remove_ide)]:
+        button = ttk.Button(bottom, text=title, command=lambda a=action: confirm_remove(a))
+        button.pack(side='right', padx=(6, 0))
         buttons.append(button)
 
-    log('공개 언어팩의 자동 업데이트 및 복구 기능을 사용합니다. 새 문구는 언어팩 번역 갱신이 필요할 수 있습니다.')
+    log('GitHub에서 커뮤니티 언어팩을 내려받아 SHA-256을 확인한 뒤 설치합니다.')
+    log('데스크톱 한글팩은 앱 파일을 패치하고 Windows에 자동 복구 작업을 등록합니다.')
+    window.update_idletasks()
+    window.minsize(window.winfo_reqwidth(), window.winfo_reqheight() - status.winfo_reqheight() // 2)
     window.mainloop()
 
 

@@ -59,6 +59,28 @@ class ManagerTests(unittest.TestCase):
                 manager.unpack_zip(archive, root / 'install')
             self.assertFalse((root / 'outside.txt').exists())
 
+    def test_single_app_status(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ide = root / 'IDE'
+            desktop = root / 'desktop'
+            (ide / 'bin').mkdir(parents=True)
+            (ide / 'bin' / 'antigravity-ide.cmd').touch()
+            with patch('manager.ide_command', side_effect=[manager.EXTENSION + '@1.0.4', '1.107.0']):
+                result = manager.snapshot(ide, desktop)
+                self.assertTrue(result['ide_pack'])
+                self.assertIsNone(result['desktop_version'])
+            (desktop / 'resources').mkdir(parents=True)
+            (desktop / 'Antigravity.exe').touch()
+            (desktop / 'resources' / 'app.asar').touch()
+            with patch('manager.desktop_info', return_value=('2.42.0', '1.4.6', 'ko')), \
+                    patch('manager.desktop_task', return_value=True):
+                result = manager.snapshot(root / 'missing', desktop)
+                self.assertIsNone(result['ide_version'])
+                self.assertEqual(result['desktop_locale'], 'ko')
+            with self.assertRaises(FileNotFoundError):
+                manager.snapshot(root, root)
+
     def test_simulated_update_report(self):
         before = dict(ide_version='1', ide_pack='ko@1', desktop_version='1',
                       desktop_pack='1', desktop_locale='ko', desktop_asar_sha256='old', desktop_recovery_task=True)
